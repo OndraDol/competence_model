@@ -52,7 +52,14 @@ SYNC_STATUS_SUCCESS = "success"
 SYNC_STATUS_DEGRADED_UPSTREAM = "degraded_upstream"
 SYNC_STATUS_HARD_FAILURE = "hard_failure"
 
-SYNC_RETRY_DELAYS_MINUTES = (0, 30, 60)
+# GitHub starts the 07:00 UTC schedule many hours late, sometimes in the night
+# (Prague time), when Datacruit's export file is missing ("File not found.").
+# A scheduled run therefore keeps retrying for up to five hours, long enough to
+# outlast that window; a manual dispatch keeps the short schedule.
+SYNC_RETRY_DELAYS_MINUTES_SCHEDULE = (0, 30, 60, 90, 120)
+SYNC_RETRY_DELAYS_MINUTES_DISPATCH = (0, 30, 60)
+
+DATACRUIT_MISSING_EXPORT_BODY = '"File not found."'
 
 # Guards — minimum acceptable dataset health
 MIN_RECORD_COUNT = 100
@@ -107,8 +114,11 @@ def emit_sync_status(status: str, **details: Any) -> None:
 
 
 def get_retry_delay_minutes(event_name: str | None) -> tuple[int, ...]:
-    if str(event_name or "").strip() in ("schedule", "workflow_dispatch"):
-        return SYNC_RETRY_DELAYS_MINUTES
+    event = str(event_name or "").strip()
+    if event == "schedule":
+        return SYNC_RETRY_DELAYS_MINUTES_SCHEDULE
+    if event == "workflow_dispatch":
+        return SYNC_RETRY_DELAYS_MINUTES_DISPATCH
     return (0,)
 
 
@@ -150,6 +160,14 @@ def fetch_data(dataset: str) -> list[dict]:
                 ensure_ascii=False,
             ),
         )
+        if response.status_code == 400 and (response.text or "").strip() == DATACRUIT_MISSING_EXPORT_BODY:
+            reason = f"Datacruit export unavailable for {dataset}: HTTP 400 (File not found)"
+            raise SyncAbort(
+                SYNC_STATUS_DEGRADED_UPSTREAM,
+                reasons=[reason],
+                exit_code=SYNC_EXIT_CODE_DEGRADED_UPSTREAM,
+                error=reason,
+            )
     response.raise_for_status()
     try:
         return _ensure_list_payload(response.json())

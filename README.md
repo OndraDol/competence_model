@@ -19,7 +19,11 @@ Design a stack inspirovaný [AURES Vacancies](https://github.com/OndraDol/vacanc
 - **Srovnání**: side-by-side analýza dvou skupin (oddělení / pozice / pobočka / země /
   manažer) — KPI bloky, histogramy, radar, rozdíl v kompetencích, trend v čase
 - Model `General` je z reportu vyloučen (filtruje se v `getAllResultsArray`)
-- Automatický denní sync z Datacruit API v 07:00 UTC (GitHub Actions)
+- Automatický denní sync z Datacruit API v 07:00 UTC (GitHub Actions). GitHub plánované běhy
+  spouští i o mnoho hodin později, někdy v noci, kdy Datacruit export dočasně nemá a vrací
+  HTTP 400 `"File not found."`. Tuto odpověď sync bere jako `degraded_upstream` a naplánovaný
+  běh to zkouší znovu po 30, 60, 90 a 120 minutách (celkem až 5 hodin); ruční spuštění po 30
+  a 60 minutách. Jiné chyby HTTP 400 zůstávají tvrdou chybou.
 - **Password gate + AES-256-GCM šifrování** — žádný backend, žádná Firebase
 - 🐱 **Cat Mode** easter egg (skrytý kočičí téma s plně animovanými scénáři, viz níže)
 
@@ -68,7 +72,7 @@ Scheduler je laděný na "často ale nerušivě" — kočka se na obrazovce obje
 ├── requirements.txt                      # requests + cryptography
 ├── requirements-dev.txt                  # + pytest
 ├── tests/
-│   ├── test_ats_sync.py                  # 14 unit testů (fetch, guards, encrypt round-trip)
+│   ├── test_ats_sync.py                  # 18 unit testů (fetch, guards, retry, encrypt round-trip)
 │   └── browser/smoke.spec.js             # Playwright smoke
 ├── .github/workflows/
 │   ├── datacruit_sync.yml                # 07:00 UTC denně + commit blobu

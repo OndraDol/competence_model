@@ -16,6 +16,9 @@ concurrency:
 jobs:
   sync_data:
     runs-on: ubuntu-latest
+    # A scheduled run may wait up to 300 minutes between retries
+    # (ats_sync.SYNC_RETRY_DELAYS_MINUTES_SCHEDULE) for a missing Datacruit export.
+    timeout-minutes: 340
 
     steps:
       - name: Checkout repository
