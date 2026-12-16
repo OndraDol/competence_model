@@ -1,18 +1,33 @@
 """Unit tests for ats_sync.py — mocked HTTP, no network."""
 
+import io
 import json
 import unittest
+from contextlib import redirect_stdout
 from unittest import mock
 
 import ats_sync
 
 
 class RetryDelayTests(unittest.TestCase):
-    def test_schedule_event_uses_full_retry_schedule(self):
-        self.assertEqual(ats_sync.get_retry_delay_minutes("schedule"), (0, 30, 60))
+    def test_schedule_event_retries_long_enough_for_night_window(self):
+        delays = ats_sync.get_retry_delay_minutes("schedule")
+        self.assertEqual(delays, (0, 30, 60, 90, 120))
+        self.assertEqual(sum(delays), 300)
 
-    def test_workflow_dispatch_uses_full_retry_schedule(self):
+    def test_workflow_dispatch_uses_short_retry_schedule(self):
         self.assertEqual(ats_sync.get_retry_delay_minutes("workflow_dispatch"), (0, 30, 60))
+
+    def test_workflow_timeout_covers_schedule_retries(self):
+        import re
+        from pathlib import Path
+
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/datacruit_sync.yml").read_text(
+            encoding="utf-8"
+        )
+        timeout = int(re.search(r"timeout-minutes:\s*(\d+)", workflow).group(1))
+        self.assertGreater(timeout, sum(ats_sync.get_retry_delay_minutes("schedule")) + 15)
+        self.assertLessEqual(timeout, 360)
 
     def test_other_event_is_single_attempt(self):
         self.assertEqual(ats_sync.get_retry_delay_minutes("push"), (0,))
@@ -85,6 +100,53 @@ class FetchDataJsonRepairTests(unittest.TestCase):
         diag = ats_sync.FETCH_DIAGNOSTICS["competence_models"]
         self.assertTrue(diag["jsonRepairApplied"])
         self.assertTrue(diag["usedTrailingTrim"])
+
+
+class MissingExportTests(unittest.TestCase):
+    def _response(self, status_code, body):
+        response = ats_sync.requests.Response()
+        response.status_code = status_code
+        response.reason = "Bad Request"
+        response.url = "https://example.test/export_json/?dataset=competence_models"
+        response._content = body
+        return response
+
+    def test_missing_export_is_degraded_and_retryable(self):
+        response = self._response(400, b'"File not found."')
+        with (
+            mock.patch.object(ats_sync.requests, "get", return_value=response),
+            redirect_stdout(io.StringIO()),
+            self.assertRaises(ats_sync.SyncAbort) as ctx,
+        ):
+            ats_sync.fetch_data("competence_models")
+        self.assertEqual(ctx.exception.status, ats_sync.SYNC_STATUS_DEGRADED_UPSTREAM)
+        self.assertEqual(ctx.exception.exit_code, ats_sync.SYNC_EXIT_CODE_DEGRADED_UPSTREAM)
+        self.assertIn("File not found", ctx.exception.reasons[0])
+
+    def test_cli_reports_missing_export_without_writing_blob(self):
+        response = self._response(400, b'"File not found."')
+        output = io.StringIO()
+        with (
+            mock.patch.object(ats_sync, "validate_runtime_configuration"),
+            mock.patch.object(ats_sync, "find_blob_path", return_value=mock.MagicMock()),
+            mock.patch.object(ats_sync, "read_previous_meta", return_value={"recordCount": 1365}),
+            mock.patch.object(ats_sync.requests, "get", return_value=response),
+            mock.patch.object(ats_sync, "encrypt_payload") as encrypt,
+            redirect_stdout(output),
+        ):
+            exit_code = ats_sync.cli_main([])
+        self.assertEqual(exit_code, ats_sync.SYNC_EXIT_CODE_DEGRADED_UPSTREAM)
+        self.assertIn('"status": "degraded_upstream"', output.getvalue())
+        encrypt.assert_not_called()
+
+    def test_other_bad_requests_remain_hard_failures(self):
+        response = self._response(400, b'"Invalid dataset."')
+        with (
+            mock.patch.object(ats_sync.requests, "get", return_value=response),
+            redirect_stdout(io.StringIO()),
+            self.assertRaises(ats_sync.requests.HTTPError),
+        ):
+            ats_sync.fetch_data("competence_models")
 
 
 class EncryptionRoundTripTests(unittest.TestCase):
